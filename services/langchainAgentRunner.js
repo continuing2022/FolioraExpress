@@ -38,6 +38,7 @@ open_questions
 pending_actions
 
 Use concise bullets under each section.
+Record user preferences only when stated by the user. Omit past assistant claims about its identity, scope, or answering rules.
 Conversation:
 {messages}
 `.trim();
@@ -294,7 +295,7 @@ async function executeRun({
 
   signal?.throwIfAborted();
   if (!fullResponse) {
-    const fallbackResponse = extractFinalAssistantText(
+    const fallbackResponse = extractCurrentTurnAssistantText(
       latestState?.messages || [],
     );
     if (fallbackResponse) {
@@ -643,12 +644,11 @@ function buildSystemPrompt({ networkSearchEnabled }) {
     SYSTEM_PROMPT,
     "",
     "Tool usage rules:",
-    "- Call `local_rag_retrieve` at least once before giving the final answer.",
-    "- Use `local_rag_retrieve` when the answer needs factual/project context.",
+    "- Use the knowledge base when it can help answer the user. Everyday questions can be answered directly.",
     networkSearchEnabled
       ? "- `web_search_retrieve` is enabled. Use it for latest/public-web information when needed."
       : "- Web search is disabled in this request. Do not claim web browsing.",
-    "- If tool context is empty, continue with available context and explicitly state uncertainty.",
+    "- If retrieval returns no relevant material, answer with the available information. Mention the gap if the user specifically asked for sources from that tool.",
     "- Do not expose raw tool JSON in the final answer.",
   ].join("\n");
 }
@@ -761,9 +761,10 @@ function extractAssistantChunk(message, metadata) {
   return normalizeMessageContent(message?.contentBlocks);
 }
 
-function extractFinalAssistantText(messages = []) {
+function extractCurrentTurnAssistantText(messages = []) {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
+    if (HumanMessage.isInstance(message)) break;
     if (!isAssistantMessage(message)) continue;
     const text = normalizeMessageContent(message.content).trim();
     if (text) return text;
