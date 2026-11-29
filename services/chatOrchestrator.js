@@ -1,12 +1,13 @@
 const langchainAgentRunner = require("./langchainAgentRunner");
 const { estimateTextTokens } = require("./messageTokenEstimator");
-const { SYSTEM_PROMPT } = require("./openai");
 
 async function run({
   conversationId,
   content,
   model,
   networkConfig,
+  userId,
+  knowledgeQuery,
   pendingMessageId,
   assistantMessageId,
   observer,
@@ -22,6 +23,8 @@ async function run({
       content,
       model,
       networkConfig,
+      userId,
+      knowledgeQuery,
       pendingMessageId,
       assistantMessageId,
       observer,

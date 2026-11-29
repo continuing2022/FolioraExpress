@@ -50,6 +50,7 @@ router.post("/", authMiddleware, async (req, res) => {
       content,
       model,
       networkConfig,
+      knowledge,
       attachment_ids: attachmentIds,
     } = req.body;
 
@@ -127,6 +128,7 @@ router.post("/", authMiddleware, async (req, res) => {
 
     await runConversationStream({
       req, res, scope, userKeys, observer,
+      userId, knowledgeQuery: knowledge === true ? normalizedContent : "",
       conversationId: currentConversationId,
       userMessage, content: modelContent,
       model: normalizedModel, networkConfig: normalizedNetworkConfig,

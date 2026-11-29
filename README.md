@@ -1,8 +1,6 @@
 # CuproExpress
 
-后续优化与验收依据见 [CuproAgent 优化计划](../docs/optimization-plan.md)，包含认证安全、会话与流式状态、前端性能及 RAG 优化的优先级和进度。
-
-CuproExpress 是 CuproAgent 的后端服务，提供用户认证、会话管理、AI 对话编排、私有知识库 RAG 检索和可选联网搜索能力。项目使用 Express + MySQL 承载业务接口，通过 LangChain 调用多模型服务，并可自动启动本地 FastAPI RAG 服务。
+CuproExpress 是 Foliora 通用 AI 助手的后端服务，提供用户认证、会话管理、AI 对话编排、用户私有知识库和可选联网搜索。项目使用 Express 和 MySQL 承载业务接口，通过 LangChain 调用多模型服务。
 
 ## 功能概览
 
@@ -11,7 +9,7 @@ CuproExpress 是 CuproAgent 的后端服务，提供用户认证、会话管理�
 - 会话系统：创建会话、分页读取历史消息、重命名、删除会话。
 - 流式对话：`/conversations` 使用 SSE 返回 AI 增量输出。
 - 多模型支持：Qwen、Kimi、DeepSeek 等模型通过统一注册表接入。
-- 私有知识库：本地 RAG 服务支持向量检索、BM25 召回、融合去重和 rerank。
+- 私有知识库支持上传文件、导入公开链接和更新资料。聊天可按需检索当前账号的资料。
 - 联网搜索：启用后通过 Bocha Search 获取公开网页上下文。
 - 长对话处理：基于 LangChain summarization middleware 做摘要压缩和上下文延续。
 
@@ -22,8 +20,6 @@ CuproExpress 是 CuproAgent 的后端服务，提供用户认证、会话管理�
 - JWT + HttpOnly refresh token cookie
 - LangChain / LangGraph
 - OpenAI-compatible SDK
-- Python FastAPI + LlamaIndex RAG 服务
-- DashScope embedding / LLM
 
 ## 目录结构
 
@@ -33,9 +29,7 @@ CuproExpress/
 ├─ db/                         # MySQL 连接池与自动建表
 ├─ routes/                     # auth、conversations 路由
 ├─ repositories/               # 用户、会话、token 数据访问
-├─ services/                   # AI 编排、RAG、SSE、模型注册
-├─ rag_service/                # FastAPI + LlamaIndex 本地知识库服务
-├─ scripts/startRag.js         # 单独启动 RAG 服务
+├─ services/                   # AI 编排、知识库导入与检索、SSE、模型注册
 ├─ searchTool.js               # Bocha 联网搜索工具
 └─ utils/                      # 鉴权、校验、响应封装
 ```
@@ -44,7 +38,6 @@ CuproExpress/
 
 - Node.js 18+，建议 20+
 - MySQL 8+
-- Python 3.10+
 - 可用的大模型 API Key
 
 ## 快速开始
@@ -75,11 +68,6 @@ USER_API_KEY_ENCRYPTION_KEY=replace_with_64_hex_characters
 
 BOCHA_SEARCH_URL=https://api.bochaai.com/v1/web-search
 
-RAG_SERVICE_URL=http://localhost:8001/rag/retrieve
-RAG_AUTO_START=1
-RAG_PYTHON_PATH=.venv/Scripts/python.exe
-RAG_DATA_DIR=localResource
-RAG_PERSIST_DIR=rag_service/storage_hybrid
 ```
 
 启动服务：
@@ -94,30 +82,26 @@ npm run dev
 npm start
 ```
 
-服务默认监听 `http://localhost:3000`。启动时会自动创建数据库和所需表：`users`、`user_api_keys`、`conversations`、`messages`、`conversation_states`、`refresh_tokens`。
+服务默认监听 `http://localhost:3000`。后端首次连接数据库时会自动创建所需表，包括保存知识库资料的 `knowledge_sources`。
 
-## RAG 服务
+## 用户知识库
 
-后端默认会在本地 RAG URL 指向 `localhost` 或 `127.0.0.1` 时自动启动 RAG 服务。首次启动前需要安装 Python 依赖：
+每个账号从空知识库开始，最多保存 30 条资料。文件支持 PDF、DOCX、Markdown 和 TXT，单个文件最多 5 MB，单条资料正文最多 40,000 字符。扫描版 PDF 需要先进行 OCR。上传后仅将提取的文字及来源信息保存到 MySQL。更新或删除后，后续检索直接使用更新后的数据。旧版预置资料可以从 Git 历史取回并通过上传接口导入。
 
-```bash
-cd rag_service
-python -m venv ../.venv
-../.venv/Scripts/pip install -r requirements.txt
-```
+链接导入支持公开的 HTTP(S) 网页和文档直链。每次导入保存当时的正文，网页变化后可手动重新抓取。导入只读取指定页面或文件，需要登录或依赖 JavaScript 渲染正文的页面可改用文件上传。
 
-也可以手动启动：
+以下接口均需要登录，资料的所有者由登录凭据决定。
 
-```bash
-npm run rag
-```
+| 方法 | 路径 | 用途 |
+| --- | --- | --- |
+| GET | `/knowledge` | 查看资料及配额 |
+| POST | `/knowledge/files` | 上传文件，multipart 字段为 `file` |
+| POST | `/knowledge/links` | 导入公开链接，请求体为 `{ "url": "https://example.com/" }` |
+| PUT | `/knowledge/:id/file` | 用新的 `file` 替换已有文件 |
+| POST | `/knowledge/:id/refresh` | 重新抓取已导入的链接 |
+| DELETE | `/knowledge/:id` | 删除资料 |
 
-RAG 服务会读取 `RAG_DATA_DIR` 指向的本地知识库目录，启动时仅加载已有持久化索引；首次构建或重建需显式调用 `/rag/rebuild` 并提供本次使用的百炼 Key。默认接口：
-
-- `POST /rag/retrieve`：只返回检索上下文。
-- `POST /rag/stream`：RAG 服务内部流式生成回答。
-- `POST /rag/rebuild`：强制重建索引。
-- `GET /health`：健康检查。
+对话请求传入 `"knowledge": true` 时，后端会按关键词查找当前账号的相关资料，并把匹配的片段提供给模型参考。知识库为空或没有匹配时，对话会继续使用可用信息作答。检索支持中文词组和产品型号等标识符，无需额外的模型 Key 或索引服务。
 
 ## 核心接口
 
@@ -161,9 +145,10 @@ RAG 服务会读取 `RAG_DATA_DIR` 指向的本地知识库目录，启动时仅
 ```json
 {
   "conversation_id": "optional-existing-id",
-  "title": "铜合金选型",
-  "content": "C17200 和 C17510 的主要差异是什么？",
+  "title": "复习计划",
+  "content": "根据我的课程大纲，试验设计这部分有哪些复习重点？",
   "model": "qwen-plus",
+  "knowledge": true,
   "networkConfig": {
     "search": false
   }
@@ -178,11 +163,9 @@ SSE 事件包括 `started`、`retrieved`、`chunk`、`done`、`error` 和 `cance
 
 数据库初始化为 `messages` 新增 `status VARCHAR(16) NOT NULL DEFAULT 'done'`，历史消息保持兼容；部署需要 ALTER 权限。进程崩溃或数据库写入失败可能留下 `streaming` 记录，界面会标识为未完成，自动修复和运行恢复归入 OPT-05。异常 Agent checkpoint 会丢弃，重建上下文时跳过未完成的助手消息；长会话恢复边界仍按 OPT-04 继续优化。
 
-认证后的请求默认总时限 120 秒，可用 `CHAT_DEADLINE_MS` 调整；前端传输总时限为 180 秒。断连、手动停止或时限到达会向 LangGraph、摘要模型、搜索 Axios 和 RAG fetch 传播取消信号。RAG 的独立超时包含响应体读取，取消后不重试，重试等待也可取消。前端等待共享认证刷新时仍可立即停止，不取消其他请求共用的刷新。
+认证后的请求默认总时限 120 秒，可用 `CHAT_DEADLINE_MS` 调整。前端传输总时限为 180 秒。断连、手动停止或时限到达时，后端停止等待知识库结果并向 LangGraph、摘要模型和联网搜索传播取消信号。前端等待共享认证刷新时仍可立即停止当前请求。
 
-SSE 写入经过单一队列：`res.write()` 返回 false 时等待 `drain`，Agent 的输出回调会等待写入完成；排队帧限制 1 MiB，等待 drain 默认最多 15 秒，心跳在有待发数据时跳过。关闭时清理监听器和定时器；终态投递单独限时 1 秒，仍失败时销毁连接。LangGraph/模型 SDK 可能有内部预取；提供商是否停止已开始的服务端计算由其取消实现决定。关闭本机 RAG HTTP 请求也不能强制中断 Python 中已经执行的同步检索线程。
-
-验证：`npm test` 包含断连、超时、终态唯一性、部分回答保存、背压/队列限制，以及 Agent、搜索和 RAG 取消测试；`node tests/ssePersistence.mysql.cjs` 使用随机 `cupro_sse_test_*` 本机测试库验证新增列、默认值、终态更新和历史读取，完成后自动清理，不操作业务数据库。
+SSE 写入经过单一队列。`res.write()` 返回 false 时等待 `drain`，Agent 的输出回调会等待写入完成。排队帧限制 1 MiB，等待 drain 默认最多 15 秒，心跳在有待发数据时跳过。关闭时清理监听器和定时器。终态投递单独限时 1 秒，仍失败时销毁连接。LangGraph 或模型 SDK 可能有内部预取，提供商是否停止已开始的服务端计算由其取消实现决定。
 
 ## 支持的模型
 
@@ -211,15 +194,11 @@ SSE 写入经过单一队列：`res.write()` 返回 false 时等待 `drain`，Ag
 - `PUT /model-settings/:provider`：保存/更换 `{ "apiKey": "..." }`，provider 为 `dashscope`、`deepseek` 或 `bocha`。
 - `DELETE /model-settings/:provider`：删除当前用户对应 Key。
 
-### 知识库与其他服务费用
-
-RAG 查询向量使用当前用户的百炼 Key，通过请求头传递给本机 Python 服务，不写入共享模型或环境变量。只有 DeepSeek Key 的用户可以聊天，检索会提示需要个人百炼 Key。用户密钥仅允许传到 loopback 地址的 RAG 服务，禁止重定向；配置远程 RAG 地址时检索会被跳过。Python 服务应只绑定本机地址，禁止对公网开放。
-
-索引加载不调用付费模型。没有可用索引或知识库内容发生变化时，需要运维显式向本机 `POST /rag/rebuild`，使用 `X-Dashscope-Api-Key` 请求头提供用于本次构建的百炼 Key，构建费用由该 Key 对应账户承担。用户聊天不会自动触发全库向量化。Python `/rag/retrieve`、`/rag/stream` 也必须提供此请求头；未提供时不会使用任何平台 Key。
+### 联网搜索与附件存储
 
 联网搜索使用当前用户的博查 Key。未配置时提示用户前往模型服务设置，旧的 `BOCHA_API_KEY` 环境变量不再用于联网搜索。附件存储使用平台 OSS 配置。
 
-验证用户凭据：运行 `npm test`；安装 Python RAG 依赖及 `httpx` 后，运行 `.venv/Scripts/python -B -m unittest discover -s tests -p test_rag_credentials.py`。测试使用模拟模型与临时索引，不调用付费 API。数据库接口在测试中模拟，部署时还需验证真实 MySQL 建表和实际服务商调用。
+部署时还需验证真实 MySQL 建表和实际服务商调用。
 
 ## 常用配置
 
@@ -258,7 +237,7 @@ Agent checkpoint 缺失时，后端用已验证的对话摘要和摘要之后最
 
 回退应先停用密码重置接口并使既有会话失效，再回退应用版本；仅回退代码会丢失会话版本校验，不应恢复旧的直接改密路径。新增表及列可保留，不需为了回退删除数据。
 
-验证：`npm test` 包含 HTTP 边界、模拟邮件、一次性消费、并发、过期、回滚和旧会话失效测试；`node tests/passwordReset.mysql.cjs` 使用当前配置的本机 MySQL 凭据创建独立的随机测试库，验证真实事务与迁移并自动清理，不操作业务库。真实 SMTP 投递需部署配置后联调。SMTP 配置依据 [Nodemailer 官方说明](https://nodemailer.com/smtp)，模拟邮件使用其 [JSON transport](https://nodemailer.com/transports/stream)。
+真实 SMTP 投递需部署配置后联调。SMTP 配置依据 [Nodemailer 官方说明](https://nodemailer.com/smtp)。
 
 ## Refresh Token 轮换与重放检测
 
@@ -270,11 +249,9 @@ Access Token 签发和服务端验证均限制为 15 分钟，旧的 8 小时 To
 
 数据库初始化会为 `refresh_tokens` 增加 `rotated_at` 和 `remember_me`，不删除历史数据；已有 Token 支持原始值和哈希两种查询方式，历史同值重复行会一起消费。旧记录没有 `rememberMe` 信息，按历史持久 Cookie 行为默认 `true`。启动期间请求等待迁移完成；迁移失败会关闭连接池，允许后续重试。部署需同时更新前后端，以识别新的 409 冲突响应。回退旧后端会失去事务轮换和重放防护，不应仅以回退为由删除新字段。
 
-验证：`npm test` 覆盖 Token 生命周期、随机 `jti`、Cookie 解析和既有功能；`node tests/authRefresh.mysql.cjs` 在随机创建的本机 `cupro_refresh_test_*` 测试库验证旧表迁移、HTTP 并发轮换、插入失败回滚、重放撤销、记住我、改密/降权/删号及旧 Token 兼容，结束后自动删除测试库。
-
 ## 前端联调
 
-配套前端项目为 CuproAgent/CuproAI。前端默认请求当前主机的 `3000` 端口，也可以通过 `VITE_API_BASE_URL` 指定后端地址。
+配套前端项目为 CuproAgent。前端默认请求当前主机的 `3000` 端口，也可以通过 `VITE_API_BASE_URL` 指定后端地址。
 
 ```env
 VITE_API_BASE_URL=http://localhost:3000
@@ -301,4 +278,4 @@ PDF、DOCX 在独立进程中提取文字（15 秒超时、256 MB JS 堆限制�
 
 删除会话会在同一数据库事务中登记 OSS 清理任务；删除失败的对象保留队列重试。后端启动、删除会话及每小时执行清理，超过一天未发送的附件会过期。每轮最多处理 100 个过期附件和 100 个删除任务。移除尚未发送的附件也会删除 OSS 原文件。
 
-验证：`npm test`，覆盖真实 PDF/DOCX 解析、扫描 PDF/损坏文件拒绝、大小与格式限制、上传/下载权限、附件输入和历史元信息；云存储与模型调用使用模拟接口，部署后仍需使用实际 OSS 和百炼配置联调。
+部署后仍需使用实际 OSS 和百炼配置联调。

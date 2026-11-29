@@ -13,7 +13,7 @@ function publicError(error) {
   return "AI service error";
 }
 
-async function runConversationStream({ req, res, scope, userKeys, conversationId, userMessage, content, model, networkConfig, observer }) {
+async function runConversationStream({ req, res, scope, userKeys, userId, knowledgeQuery, conversationId, userMessage, content, model, networkConfig, observer }) {
   const { signal, controller } = scope;
   let writer, terminalWriter, assistant, saved = false, fullResponse = "";
   const persist = async status => {
@@ -34,6 +34,7 @@ async function runConversationStream({ req, res, scope, userKeys, conversationId
     });
     const result = await abortable(withCredentials(userKeys, () => orchestrator.run({
       conversationId, content, model, networkConfig,
+      userId, knowledgeQuery,
       pendingMessageId: userMessage.message_id, assistantMessageId: assistant.message_id,
       observer, signal,
       async onRetrieved(retrieval) {

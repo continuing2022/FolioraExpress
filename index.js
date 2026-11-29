@@ -3,7 +3,6 @@ const express = require("express");
 const cors = require("cors");
 const authRouter = require("./routes/auth");
 const conversationsRouter = require("./routes/conversations");
-const { startLocalRagIfNeeded } = require("./services/ragProcess");
 
 function readAllowedOrigins() {
   const configured = String(
@@ -43,13 +42,14 @@ function createApp() {
   app.use(express.json({ limit: process.env.JSON_BODY_LIMIT || "1mb" }));
 
   app.get("/", (req, res) => {
-    res.send("Hello from OrangeExpress!");
+    res.send("Foliora API");
   });
 
   app.use("/auth", authRouter);
   app.use("/model-settings", require("./routes/modelSettings"));
   app.use("/conversations", conversationsRouter);
   app.use("/attachments", require("./routes/attachments"));
+  app.use("/knowledge", require("./routes/knowledge"));
 
   return app;
 }
@@ -63,7 +63,6 @@ function startServer(port = process.env.PORT || 3000) {
     const cleanupTimer = setInterval(cleanup, 60 * 60 * 1000);
     cleanupTimer.unref();
     server.on("close", () => clearInterval(cleanupTimer));
-    startLocalRagIfNeeded().catch(() => {});
   });
   return server;
 }

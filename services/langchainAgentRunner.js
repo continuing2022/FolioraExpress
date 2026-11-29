@@ -17,7 +17,8 @@ const { SYSTEM_PROMPT } = require("./openai");
 const attachmentRepo = require("../repositories/attachmentRepo");
 const { buildMessageContent } = require("./attachmentContent");
 const { MODEL_REGISTRY } = require("./modelRegistry");
-const ragService = require("./ragService");
+const knowledgeSearch = require("./knowledgeSearch");
+const { abortable } = require("../utils/cancellation");
 const searchTool = require("../searchTool");
 const {
   estimateMessagesTokens,
@@ -38,6 +39,7 @@ open_questions
 pending_actions
 
 Use concise bullets under each section.
+Record user preferences only when stated by the user. Omit past assistant claims about its identity, scope, or answering rules.
 Conversation:
 {messages}
 `.trim();
@@ -100,6 +102,7 @@ function createConfiguredAgent({
   modelName,
   summaryModelName,
   networkSearchEnabled,
+  knowledgeContext,
   triggerTokens,
   keepMessages,
   observer,
@@ -115,7 +118,7 @@ function createConfiguredAgent({
     }),
     tools,
     checkpointer: sharedCheckpointer,
-    systemPrompt: buildSystemPrompt({ networkSearchEnabled }),
+    systemPrompt: buildSystemPrompt({ networkSearchEnabled, knowledgeContext }),
     middleware: [
       createSummaryMiddleware(
         summaryModelName,
@@ -147,6 +150,8 @@ async function executeRun({
   content,
   model,
   networkConfig,
+  userId,
+  knowledgeQuery,
   pendingMessageId,
   assistantMessageId,
   observer,
@@ -234,9 +239,16 @@ async function executeRun({
   });
   signal?.throwIfAborted();
   await retrievalTracker.reportInitial();
+  let knowledgeContext;
+  if (knowledgeQuery) {
+    const retrieval = await runLocalRagRetrieval({ query: knowledgeQuery, userId, observer, signal });
+    await retrievalTracker.capture(retrieval);
+    knowledgeContext = retrieval.contextText;
+  }
   const tools = createRetrievalTools({
     historyForTools,
     networkSearchEnabled,
+    webSearchQuery: knowledgeContext ? knowledgeQuery : undefined,
     retrievalTracker,
     observer,
     signal,
@@ -245,6 +257,7 @@ async function executeRun({
     modelName: model,
     summaryModelName,
     networkSearchEnabled,
+    knowledgeContext,
     triggerTokens: summaryTriggerTokens,
     keepMessages: summaryKeepMessages,
     observer,
@@ -294,7 +307,7 @@ async function executeRun({
 
   signal?.throwIfAborted();
   if (!fullResponse) {
-    const fallbackResponse = extractFinalAssistantText(
+    const fallbackResponse = extractCurrentTurnAssistantText(
       latestState?.messages || [],
     );
     if (fallbackResponse) {
@@ -356,40 +369,18 @@ async function executeRun({
 function createRetrievalTools({
   historyForTools,
   networkSearchEnabled,
+  webSearchQuery,
   retrievalTracker,
   observer,
   signal,
 }) {
-  const localRagTool = tool(
-    async ({ query }) => {
-      const retrieval = await runLocalRagRetrieval({
-        query,
-        historyForTools,
-        observer,
-        signal,
-      });
-      signal?.throwIfAborted();
-      await retrievalTracker.capture(retrieval);
-      return formatToolResult(retrieval);
-    },
-    {
-      name: "local_rag_retrieve",
-      description:
-        "Retrieve relevant context from the local/private knowledge base for the current question.",
-      schema: z.object({
-        query: z.string().min(1).describe("The current user question"),
-      }),
-    },
-  );
-
-  if (!networkSearchEnabled) {
-    return [localRagTool];
-  }
+  if (!networkSearchEnabled) return [];
 
   const webSearchTool = tool(
     async ({ query }) => {
       const retrieval = await runWebSearchRetrieval({
-        query,
+        // Keep private excerpts out of requests to the external search provider.
+        query: webSearchQuery || query,
         historyForTools,
         observer,
         signal,
@@ -408,29 +399,24 @@ function createRetrievalTools({
     },
   );
 
-  return [localRagTool, webSearchTool];
+  return [webSearchTool];
 }
 
-async function runLocalRagRetrieval({ query, historyForTools, observer, signal }) {
+async function runLocalRagRetrieval({ query, userId, observer, signal }) {
   const startedAt = Date.now();
   try {
-    const result = await ragService.retrieveContext({
-      query,
-      history: historyForTools,
-      options: { signal },
-      signal,
-    });
-    const normalized = normalizeRetrievalResult(result, "local_rag");
+    const result = await abortable(knowledgeSearch.retrieveContext(userId, query), signal);
+    signal?.throwIfAborted();
     observer?.recordToolCall({
       toolName: "local_rag_retrieve",
       query,
-      success: !isRetrievalTransportFailure(normalized, "local_rag"),
-      contextHit: Boolean(normalized.contextText.trim()),
+      success: true,
+      contextHit: Boolean(result.contextText),
       durationMs: Date.now() - startedAt,
-      mode: normalized.mode,
-      meta: normalized.meta,
+      mode: result.mode,
+      meta: result.meta,
     });
-    return normalized;
+    return result;
   } catch (error) {
     signal?.throwIfAborted();
     observer?.recordToolCall({
@@ -448,7 +434,7 @@ async function runLocalRagRetrieval({ query, historyForTools, observer, signal }
       meta: {
         fallbackFrom: "local_rag",
         reason: "retrieval_error",
-        message: "知识库检索暂不可用，请检查个人百炼 Key 和知识库服务",
+        message: "知识库检索暂不可用，请稍后重试",
       },
     };
   }
@@ -614,7 +600,7 @@ function createRetrievalTracker({ onRetrieved, summaryUsed, recentCount }) {
       } else if (this.mode === "direct_chat") {
         this.mode = mode;
       }
-      this.meta = meta;
+      this.meta = this.meta.sources && !meta.sources ? { ...meta, sources: this.meta.sources } : meta;
 
       if (typeof onRetrieved === "function") {
         await onRetrieved({
@@ -638,19 +624,19 @@ function isRetrievalTransportFailure(retrieval, fallbackMode) {
   );
 }
 
-function buildSystemPrompt({ networkSearchEnabled }) {
+function buildSystemPrompt({ networkSearchEnabled, knowledgeContext }) {
   return [
     SYSTEM_PROMPT,
-    "",
-    "Tool usage rules:",
-    "- Call `local_rag_retrieve` at least once before giving the final answer.",
-    "- Use `local_rag_retrieve` when the answer needs factual/project context.",
     networkSearchEnabled
-      ? "- `web_search_retrieve` is enabled. Use it for latest/public-web information when needed."
-      : "- Web search is disabled in this request. Do not claim web browsing.",
-    "- If tool context is empty, continue with available context and explicitly state uncertainty.",
-    "- Do not expose raw tool JSON in the final answer.",
-  ].join("\n");
+      ? "需要核实最新价格、产品信息等公开资料时，使用联网搜索。搜索未找到相关信息时，继续根据可用信息回答。"
+      : "本轮未开启联网搜索。需要实时信息时，说明哪些信息尚未核实，并根据可用信息提供帮助。",
+    knowledgeContext === ""
+      ? "本轮知识库没有返回可用片段，继续回答用户的问题。若用户明确要求依据知识库，请说明未找到相关资料，再提供可用的帮助。"
+      : "",
+    knowledgeContext
+      ? `本轮从知识库检索到的参考资料：\n${knowledgeContext}`
+      : "",
+  ].filter(Boolean).join("\n\n");
 }
 
 function buildSummaryMessage(summaryText, summaryBoundary) {
@@ -761,9 +747,10 @@ function extractAssistantChunk(message, metadata) {
   return normalizeMessageContent(message?.contentBlocks);
 }
 
-function extractFinalAssistantText(messages = []) {
+function extractCurrentTurnAssistantText(messages = []) {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
+    if (HumanMessage.isInstance(message)) break;
     if (!isAssistantMessage(message)) continue;
     const text = normalizeMessageContent(message.content).trim();
     if (text) return text;

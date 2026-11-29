@@ -82,6 +82,24 @@ async function ensureTables() {
   `);
 
   await pool.query(`
+    CREATE TABLE IF NOT EXISTS knowledge_sources (
+      id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+      user_id INT NOT NULL,
+      source_key CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+      kind ENUM('file', 'url') NOT NULL,
+      name VARCHAR(255) NOT NULL,
+      url VARCHAR(2048) NULL,
+      content MEDIUMTEXT NOT NULL,
+      revision INT UNSIGNED NOT NULL DEFAULT 1,
+      created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+      updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)
+        ON UPDATE CURRENT_TIMESTAMP(3),
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+      UNIQUE KEY idx_knowledge_source_key (user_id, source_key)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+  `);
+
+  await pool.query(`
     CREATE TABLE IF NOT EXISTS conversations (
       conversation_id CHAR(36) PRIMARY KEY,
       user_id INT NOT NULL,

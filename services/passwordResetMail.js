@@ -37,9 +37,9 @@ async function send({ email, token }) {
     });
   }
   const info = await transporter.sendMail({
-    from: process.env.MAIL_FROM || "CuproAgent <dev@localhost>",
+    from: process.env.MAIL_FROM || "Foliora <dev@localhost>",
     to: email,
-    subject: "CuproAgent 密码重置 / Password reset",
+    subject: "Foliora 密码重置 / Password reset",
     text: `请在 15 分钟内打开链接设置新密码。链接仅可使用一次。如非本人操作，请忽略此邮件。\nOpen this one-time link within 15 minutes to reset your password:\n${url.href}`,
   });
   if (mode === "json") {
