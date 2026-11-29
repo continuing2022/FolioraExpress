@@ -1,6 +1,6 @@
 const express = require("express");
 const bcrypt = require("bcryptjs");
-const { randomBytes } = require("node:crypto");
+const { createHash, randomBytes, timingSafeEqual } = require("node:crypto");
 const { userRepo, tokenRepo } = require("../repositories");
 const {
   signAccessToken,
@@ -11,6 +11,7 @@ const {
   requireSelfOrAdmin,
 } = require("../utils/auth");
 const { sendError, sendInternalError } = require("../utils/response");
+const { getEnv } = require("../utils/env");
 const {
   clearRefreshTokenCookie,
   readRefreshToken,
@@ -48,12 +49,37 @@ function normalizeUserIds(values) {
   return [...new Set(values.map(normalizeUserId).filter(Boolean))];
 }
 
+function isInviteCodeRequired() {
+  return (process.env.ALLOW_OPEN_REGISTRATION ?? "true").trim().toLowerCase() !== "true";
+}
+
+function hashInviteCode(code) {
+  return createHash("sha256").update(code).digest();
+}
+
+router.get("/registration-config", (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  return res.json({ inviteCodeRequired: isInviteCodeRequired() });
+});
+
 router.post("/register", async (req, res) => {
   try {
     const email = normalizeEmail(req.body?.email);
     const username = normalizeUsername(req.body?.username);
-    const { password } = req.body;
+    const { password, inviteCode } = req.body || {};
     const fieldErrors = {};
+
+    if (isInviteCodeRequired()) {
+      const configuredCode = getEnv("REGISTRATION_INVITE_CODE");
+      if (!configuredCode) return sendError(res, 503, "registration temporarily unavailable");
+
+      const submittedCode = typeof inviteCode === "string" ? inviteCode.trim() : "";
+      if (!submittedCode) {
+        fieldErrors.inviteCode = "invite code required";
+      } else if (!timingSafeEqual(hashInviteCode(submittedCode), hashInviteCode(configuredCode))) {
+        fieldErrors.inviteCode = "invalid invite code";
+      }
+    }
 
     if (!username) {
       fieldErrors.username = "username required";

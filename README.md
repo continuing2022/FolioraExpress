@@ -109,7 +109,8 @@ npm start
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| `POST` | `/auth/register` | 注册普通用户 |
+| `GET` | `/auth/registration-config` | 获取公开注册是否需要邀请码（`inviteCodeRequired`） |
+| `POST` | `/auth/register` | 注册普通用户，邀请注册时需提供 `inviteCode` |
 | `POST` | `/auth/login` | 登录并写入 refresh token cookie |
 | `POST` | `/auth/refresh` | 刷新 access token |
 | `POST` | `/auth/logout` | 退出并吊销 refresh token |
@@ -207,6 +208,8 @@ SSE 写入经过单一队列。`res.write()` 返回 false 时等待 `drain`，Ag
 | `PORT` | `3000` | Express 监听端口 |
 | `CORS_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | 允许跨域的前端地址 |
 | `JSON_BODY_LIMIT` | `1mb` | JSON 请求体大小 |
+| `ALLOW_OPEN_REGISTRATION` | `true` | `true` 允许免邀请码公开注册，`false` 要求邀请码 |
+| `REGISTRATION_INVITE_CODE` | 无 | 邀请注册使用的共享邀请码，仅在后端配置 |
 | `SUMMARY_MODEL` | 当前对话模型 | 长对话摘要模型 |
 | `LANGCHAIN_HISTORY_LIMIT` | `100` | 初始化 LangChain 状态时读取的历史消息数；手动配置时会限制在 5-20 |
 | `LANGCHAIN_SUMMARY_TRIGGER_TOKENS` | `6000` | 触发摘要的 token 阈值 |
@@ -224,6 +227,19 @@ Agent checkpoint 缺失时，后端用已验证的对话摘要和摘要之后最
 
 启动时会为 `conversation_states` 增加 `summary_boundary_verified`，已有摘要及水位保留，旧水位默认未经验证。部署需要数据库账号具备 `ALTER` 权限。回退到旧后端时可以保留该列。如果旧后端在回退期间提供过服务，重新升级前应停止写入并把该列的值重置为 `FALSE`，让新版本重新建立可信水位。
 
+
+## 邀请注册
+
+在后端 `.env` 中设置以下两项，并重启后端。多实例部署时，各实例使用同一套配置。
+
+```env
+ALLOW_OPEN_REGISTRATION=false
+REGISTRATION_INVITE_CODE=替换为随机生成的邀请码
+```
+
+可用 `node -e "console.log(require('node:crypto').randomBytes(24).toString('hex'))"` 生成邀请码。把生成的值填入后端 `.env`，再发给受邀用户。邀请码可重复使用，修改后端配置并重启即可换码。邀请模式下若漏配邀请码，公开注册会暂时关闭。管理员建号仍可使用。
+
+将 `ALLOW_OPEN_REGISTRATION` 改为 `true` 并重启后端即可恢复免邀请码注册。前端进入注册页时自动读取开关状态。
 
 ## 密码找回与会话撤销
 
