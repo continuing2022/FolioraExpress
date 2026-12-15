@@ -56,7 +56,7 @@ function createApp() {
 
 function startServer(port = process.env.PORT || 3000) {
   const app = createApp();
-  const server = app.listen(port);
+  const server = app.listen(port, process.env.BIND_HOST || undefined);
   server.once("listening", () => {
     const cleanup = () => require("./services/attachmentCleanup").cleanupAttachments().catch(() => {});
     cleanup();
